@@ -270,6 +270,22 @@ services:
     ports:
       - '3014:3014'
 
+  # The workflows service on the mailkube provider, sending to mock_server. Its own graphile-worker
+  # schema keeps its jobs apart, so `workflows` above stays on the mock provider and sees every
+  # email the API schedules.
+  workflows_mailkube:
+    extends:
+      file: ../docker/docker-compose.community.yml
+      service: workflows
+    environment:
+      GRAPHILE_WORKER_SCHEMA: graphile_worker_mailkube
+      CLICKHOUSE: '0'
+      EMAIL_PROVIDER: mailkube
+      EMAIL_PROVIDER_MAILKUBE_API_KEY: mk_integration_test
+      EMAIL_PROVIDER_MAILKUBE_BASE_URL: http://mock_server:3042/mta/v1/
+      SCHEMA_ENDPOINT: http://schema:3002
+      LOG_LEVEL: debug
+
   schema:
     environment:
       LOG_LEVEL: debug
