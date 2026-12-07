@@ -70,6 +70,13 @@ const PostmarkEmailModel = zod.object({
   EMAIL_PROVIDER_POSTMARK_MESSAGE_STREAM: zod.string(),
 });
 
+const MailkubeEmailModel = zod.object({
+  EMAIL_PROVIDER: zod.literal('mailkube'),
+  EMAIL_PROVIDER_MAILKUBE_API_KEY: zod.string().min(1),
+  // The SDK builds request URLs with fetch, which speaks http and https only.
+  EMAIL_PROVIDER_MAILKUBE_BASE_URL: emptyString(zod.url({ protocol: /^https?$/ }).optional()),
+});
+
 const SMTPEmailModel = zod.object({
   EMAIL_PROVIDER: zod.literal('smtp'),
   EMAIL_PROVIDER_SMTP_PROTOCOL: emptyString(
@@ -97,6 +104,7 @@ const MockEmailProviderModel = zod.object({
 
 const EmailProviderModel = zod.union([
   PostmarkEmailModel,
+  MailkubeEmailModel,
   MockEmailProviderModel,
   SMTPEmailModel,
   SendmailEmailModel,
@@ -215,6 +223,8 @@ const s3 =
     ? s3ConfigResult.config
     : raiseInvariant('Unreachable: S3 config errors are caught above via process.exit(1)');
 
+const release = base.RELEASE ?? 'local';
+
 const emailProviderConfig =
   email.EMAIL_PROVIDER === 'postmark'
     ? ({
@@ -241,17 +251,26 @@ const emailProviderConfig =
         } as const)
       : email.EMAIL_PROVIDER === 'sendmail'
         ? ({ provider: 'sendmail' } as const)
-        : ({ provider: 'mock' } as const);
+        : email.EMAIL_PROVIDER === 'mailkube'
+          ? ({
+              provider: 'mailkube' as const,
+              apiKey: email.EMAIL_PROVIDER_MAILKUBE_API_KEY,
+              // The SDK resolves request paths against this URL, which needs its trailing slash.
+              baseUrl: email.EMAIL_PROVIDER_MAILKUBE_BASE_URL?.replace(/\/?$/, '/') ?? null,
+              userAgentSuffix: `hive-console/${release}`,
+            } as const)
+          : ({ provider: 'mock' } as const);
 
 export type EmailProviderConfig = typeof emailProviderConfig;
 export type PostmarkEmailProviderConfig = Extract<EmailProviderConfig, { provider: 'postmark' }>;
+export type MailkubeEmailProviderConfig = Extract<EmailProviderConfig, { provider: 'mailkube' }>;
 export type SMTPEmailProviderConfig = Extract<EmailProviderConfig, { provider: 'smtp' }>;
 export type SendmailEmailProviderConfig = Extract<EmailProviderConfig, { provider: 'sendmail' }>;
 export type MockEmailProviderConfig = Extract<EmailProviderConfig, { provider: 'mock' }>;
 
 export const env = {
   environment: base.ENVIRONMENT,
-  release: base.RELEASE ?? 'local',
+  release,
   http: {
     port: base.PORT,
     ...resolveServerListenOptions({

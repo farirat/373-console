@@ -2,7 +2,7 @@ import { EmailSendError } from './email-send-error.js';
 import { isPermanentRefusal } from './retry-policy.js';
 
 function refusal(
-  provider: 'postmark' | 'mock' | 'smtp' | 'sendmail',
+  provider: 'postmark' | 'mock' | 'smtp' | 'sendmail' | 'mailkube',
   statusCode: number | null,
   errorCode: string | null = null,
 ): EmailSendError {
@@ -41,6 +41,30 @@ describe('isPermanentRefusal', () => {
       false,
     ],
     ['sendmail relays a permanent SMTP reply', refusal('sendmail', 550), true],
+    ['Mailkube rejects an invalid recipient', refusal('mailkube', 422, 'validation_error'), true],
+    [
+      'Mailkube is missing a required field',
+      refusal('mailkube', 422, 'missing_required_field'),
+      true,
+    ],
+    ["Mailkube's scan rejects the body", refusal('mailkube', 422, 'body_content_rejected'), true],
+    ['Mailkube blocks a link', refusal('mailkube', 422, 'link_reputation_blocked'), true],
+    [
+      "the message is over the Mailkube plan's size limit",
+      refusal('mailkube', 422, 'max_message_size_exceeded'),
+      false,
+    ],
+    ['the Mailkube quota is used up', refusal('mailkube', 422, 'quota_exceeded'), false],
+    [
+      "EMAIL_FROM is not on the Mailkube key's domain",
+      refusal('mailkube', 422, 'from_domain_not_allowed'),
+      false,
+    ],
+    ['Mailkube rejects the request without a name', refusal('mailkube', 422), false],
+    ['the Mailkube API key is refused', refusal('mailkube', 403, 'invalid_api_key'), false],
+    ['Mailkube refuses the method', refusal('mailkube', 405), false],
+    ['Mailkube rate-limits the call', refusal('mailkube', 429, 'rate_limit_exceeded'), false],
+    ['Mailkube fails on its side', refusal('mailkube', 500, 'application_error'), false],
     ['a refusal without a code', refusal('sendmail', null), false],
   ])('%s', (_name, error, expected) => {
     expect(isPermanentRefusal(error)).toBe(expected);

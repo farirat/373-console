@@ -11,14 +11,25 @@ import { EmailSendError } from './email-send-error.js';
  */
 export const EMAIL_MAX_ATTEMPTS = 5;
 
+/** Mailkube's 422 names that refuse the message itself; any other name is about Hive's setup. */
+const MAILKUBE_MESSAGE_REFUSALS = new Set([
+  'validation_error',
+  'missing_required_field',
+  'body_content_rejected',
+  'link_reputation_blocked',
+]);
+
 /**
  * Whether a refusal rules out this message ever being accepted, so the job must not retry it.
  * Only a refusal of the message itself counts: Postmark's "Invalid email request" (error code
  * 300) and "Inactive recipient" (406), or an SMTP server's permanent reply to the envelope or the
  * message data (5xx, permanent by RFC 5321, except 503, which only says the command came in the
- * wrong order). A refusal of Hive's own account, credentials or message stream (Postmark 412,
- * 413, 1235, 1236; SMTP 535, 530; a refused STARTTLS or greeting) is retried on purpose, like a
- * rate limit or an outage: it fails the job, so it is counted and logged, and the job stays
+ * wrong order), or a Mailkube 422 about the message itself (an invalid address or field, content
+ * or a link its scan rejects; a blocked link is never retried because each blocked send counts
+ * against the sending domain's reputation). A refusal of Hive's own account, credentials or
+ * message stream (Postmark 412, 413, 1235, 1236; SMTP 535, 530; a refused STARTTLS or greeting;
+ * Mailkube's credential, sender-domain and plan-limit refusals) is retried on purpose, like a rate
+ * limit or an outage: it fails the job, so it is counted and logged, and the job stays
  * reschedulable once the configuration is fixed.
  */
 export function isPermanentRefusal(error: EmailSendError): boolean {
@@ -29,6 +40,8 @@ export function isPermanentRefusal(error: EmailSendError): boolean {
     case 'postmark':
     case 'mock':
       return error.errorCode === '300' || error.errorCode === '406';
+    case 'mailkube':
+      return error.statusCode === 422 && MAILKUBE_MESSAGE_REFUSALS.has(error.errorCode ?? '');
     case 'smtp':
       // nodemailer names the step that failed: EENVELOPE for MAIL FROM, RCPT TO and DATA,
       // EMESSAGE for the message body; EAUTH, ETLS and EPROTOCOL are the connection's own.

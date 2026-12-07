@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import sm from 'sendmail';
+import { ApiError, ConnectionError, DEFAULT_BASE_URL, Mailkube } from '@mailkube/mailkube-node';
 import { EmailSendError } from './email-send-error.js';
 
 /** `sendmail` hands these to mailcomposer, which also reads `textEncoding`; the types omit it. */
@@ -12,7 +13,7 @@ interface Email {
   date: Date;
 }
 
-export type EmailProviders = 'postmark' | 'mock' | 'smtp' | 'sendmail';
+export type EmailProviders = 'postmark' | 'mock' | 'smtp' | 'sendmail' | 'mailkube';
 
 /** What the vendor answered when it accepted the message. */
 export interface EmailSendResult {
@@ -21,9 +22,9 @@ export interface EmailSendResult {
   /** The HTTP reason phrase or the SMTP reply line. */
   statusText: string;
   /**
-   * What identifies the message afterwards: Postmark's MessageID, or for SMTP the Message-ID
-   * header nodemailer gave the message (the server's own queue id is in the reply, `statusText`).
-   * Null when there is none.
+   * What identifies the message afterwards: Postmark's MessageID, Mailkube's email id, or for SMTP
+   * the Message-ID header nodemailer gave the message (the server's own queue id is in the reply,
+   * `statusText`). Null when there is none.
    */
   messageId: string | null;
 }
@@ -39,6 +40,14 @@ type PostmarkEmailProviderConfig = {
   provider: 'postmark';
   token: string;
   messageStream: string;
+};
+
+type MailkubeEmailProviderConfig = {
+  provider: 'mailkube';
+  apiKey: string;
+  /** Null for Mailkube's own endpoint. */
+  baseUrl: string | null;
+  userAgentSuffix: string;
 };
 
 type MockEmailProviderConfig = {
@@ -67,6 +76,7 @@ type SendmailEmailProviderConfig = {
 type EmailProviderConfig =
   | SMTPEmailProviderConfig
   | PostmarkEmailProviderConfig
+  | MailkubeEmailProviderConfig
   | SendmailEmailProviderConfig
   | MockEmailProviderConfig;
 
@@ -76,6 +86,8 @@ export function createEmailProvider(config: EmailProviderConfig, emailFrom: stri
       return mock(config, emailFrom);
     case 'postmark':
       return postmark(config, emailFrom);
+    case 'mailkube':
+      return mailkube(config, emailFrom);
     case 'smtp':
       return smtp(config, emailFrom);
     case 'sendmail':
@@ -83,7 +95,7 @@ export function createEmailProvider(config: EmailProviderConfig, emailFrom: stri
   }
 }
 
-const POSTMARK_TIMEOUT_MS = 15_000;
+const HTTP_PROVIDER_TIMEOUT_MS = 15_000;
 
 function postmark(config: PostmarkEmailProviderConfig, emailFrom: string): EmailProvider {
   return {
@@ -103,7 +115,7 @@ function postmark(config: PostmarkEmailProviderConfig, emailFrom: string): Email
           HtmlBody: email.body,
           MessageStream: config.messageStream,
         }),
-        signal: AbortSignal.timeout(POSTMARK_TIMEOUT_MS),
+        signal: AbortSignal.timeout(HTTP_PROVIDER_TIMEOUT_MS),
       });
       const details = parsePostmarkBody(await response.text());
 
@@ -128,6 +140,61 @@ function postmark(config: PostmarkEmailProviderConfig, emailFrom: string): Email
     },
     history: [],
   };
+}
+
+function mailkube(config: MailkubeEmailProviderConfig, emailFrom: string): EmailProvider {
+  const client = new Mailkube({
+    apiKey: config.apiKey,
+    // Given explicitly: left undefined, the SDK would read MAILKUBE_BASE_URL from the environment.
+    baseUrl: config.baseUrl ?? DEFAULT_BASE_URL,
+    timeoutMs: HTTP_PROVIDER_TIMEOUT_MS,
+    userAgentSuffix: config.userAgentSuffix,
+  });
+
+  return {
+    id: 'mailkube' as const,
+    async send(email) {
+      let sent;
+      try {
+        sent = await client.emails.send({
+          from: emailFrom,
+          to: email.to,
+          subject: email.subject,
+          html: email.body,
+        });
+      } catch (error) {
+        if (error instanceof ApiError) {
+          throw new EmailSendError(error.message, {
+            provider: 'mailkube',
+            statusCode: error.statusCode,
+            statusText: mailkubeStatusText(error),
+            errorCode: error.errorName || null,
+            cause: error,
+          });
+        }
+        // The SDK wraps what fetch threw; rethrown as is, a timeout reads as it does for Postmark.
+        if (error instanceof ConnectionError) {
+          throw error.cause;
+        }
+        throw error;
+      }
+
+      return {
+        // The SDK resolves only on a 2xx, and a send that is not scheduled is answered 200.
+        statusCode: 200,
+        statusText: 'OK',
+        messageId: sent.id,
+      };
+    },
+    history: [],
+  };
+}
+
+/** The API's message with its error name, once: without a message the SDK uses the name as one. */
+function mailkubeStatusText(error: ApiError): string {
+  return error.errorName && error.errorName !== error.message
+    ? `${error.message} (${error.errorName})`
+    : error.message;
 }
 
 /** The fields Hive reads from a Postmark answer; any body that is not a JSON object yields null. */

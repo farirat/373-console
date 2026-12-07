@@ -87,10 +87,10 @@ async function sendAndRecord(args: SendTrackedEmailArgs): Promise<void> {
   );
 }
 
-// A timeout reaches here three ways: Postmark goes through fetch with `AbortSignal.timeout`, so
-// its own timeout is a DOMException named TimeoutError, while undici's connect, headers and body
-// timeouts arrive wrapped in `TypeError: fetch failed` as `cause`; nodemailer and sendmail put
-// the socket's ETIMEDOUT on the error itself.
+// A timeout reaches here three ways: Postmark and Mailkube go through fetch with
+// `AbortSignal.timeout`, so their own timeout is a DOMException named TimeoutError, while undici's
+// connect, headers and body timeouts arrive wrapped in `TypeError: fetch failed` as `cause`;
+// nodemailer and sendmail put the socket's ETIMEDOUT on the error itself.
 const TRANSPORT_TIMEOUT_CODES = new Set([
   'ETIMEDOUT',
   'UND_ERR_CONNECT_TIMEOUT',
